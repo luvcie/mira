@@ -162,7 +162,7 @@ index:
 #   repos:
 #     - owner/repo
 #   allowed_authors: []  # optional GitHub login allowlist (empty = any non-fork author)
-#   method: merge  # merge | squash | rebase
+#   method: merge  # merge | squash | rebase | auto (squash only after review fix rounds)
 #   approve: true
 #   approve_message: "Auto-approved by [Mira](https://miracode.ai/) ({model}, confidence {score}/5, 0 issues found)."
 #   merge: true

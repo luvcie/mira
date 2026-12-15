@@ -22,7 +22,8 @@ class AutoMergeConfig(BaseModel):
         "({model}, confidence {score}/5, 0 issues found)."
     )
     merge: bool = True
-    method: Literal["merge", "squash", "rebase"] = "merge"
+    # auto: squash when commits were pushed after the first Mira review, else merge.
+    method: Literal["merge", "squash", "rebase", "auto"] = "merge"
     min_confidence: int = Field(default=5, ge=1, le=5)
     require_walkthrough: bool = True
     allow_suggestions: bool = False
