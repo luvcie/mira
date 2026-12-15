@@ -213,11 +213,13 @@ async def _has_fix_rounds(
     number: int,
     bot_login: str,
     head_sha: str,
+    base_sha: str,
 ) -> bool:
     """Return True when commits were pushed on top of the first commit the bot reviewed.
 
-    A force-push that rewrote history drops that commit from the PR, so a tidied
-    history keeps its commits. Lookup errors fall back to False (plain merge).
+    A force-push that rewrote history drops that commit from the PR, and a commit the
+    base branch already absorbed (stacked PRs) is no longer part of this PR, so both
+    keep their commits. Lookup errors fall back to False (plain merge).
     """
     reviews, _err = await _fetch_paginated(
         client, f"/repos/{owner}/{repo}/pulls/{number}/reviews", params={"per_page": 100}
@@ -235,13 +237,23 @@ async def _has_fix_rounds(
     )
     if not first_reviewed or first_reviewed == head_sha:
         return False
-    # Compare has no commit cap (the PR commits list stops at 250). "ahead" means the
-    # reviewed commit is still an ancestor of head; a force-push makes it "diverged".
-    try:
-        resp = await client.get(f"/repos/{owner}/{repo}/compare/{first_reviewed}...{head_sha}")
-        return resp.status_code < 300 and resp.json().get("status") == "ahead"
-    except (httpx.HTTPError, ValueError):
+    if not base_sha:
         return False
+
+    async def compare(base: str, head: str) -> str:
+        """GitHub's status of head relative to base ("ahead", "behind", ...), or ""."""
+        try:
+            resp = await client.get(f"/repos/{owner}/{repo}/compare/{base}...{head}")
+            return str(resp.json().get("status") or "") if resp.status_code < 300 else ""
+        except (httpx.HTTPError, ValueError):
+            return ""
+
+    # Compare has no commit cap (the PR commits list stops at 250). Head "ahead" of the
+    # reviewed commit means it is still in history; a force-push makes it "diverged".
+    if await compare(first_reviewed, head_sha) != "ahead":
+        return False
+    # Reviewed commit "behind"/"identical" to base means base already contains it.
+    return await compare(base_sha, first_reviewed) in ("ahead", "diverged")
 
 
 async def _has_human_changes_requested(
@@ -432,7 +444,10 @@ async def maybe_auto_merge(
         merged = False
         method = cfg.method
         if method == "auto":
-            fix_rounds = await _has_fix_rounds(client, owner, repo, number, bot_name, expected_sha)
+            base_sha = str((pr.get("base") or {}).get("sha") or "")
+            fix_rounds = await _has_fix_rounds(
+                client, owner, repo, number, bot_name, expected_sha, base_sha
+            )
             method = "squash" if fix_rounds else "merge"
         superseded = AutoMergeOutcome(eligible=False, reason="superseded by a newer evaluation")
 

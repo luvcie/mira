@@ -76,6 +76,7 @@ class _MockGitHubMergeApi:
         files_pages: list[list[str]] | None = None,
         reviews: list[dict[str, Any]] | None = None,
         commits: list[str] | None = None,
+        base_commits: list[str] | None = None,
         check_runs: list[dict[str, Any]] | None = None,
         commit_statuses: list[dict[str, Any]] | None = None,
         approve_status: int = 200,
@@ -98,6 +99,7 @@ class _MockGitHubMergeApi:
         self.files_pages = files_pages or [files or ["src/app.ts"]]
         self.reviews = reviews or []
         self.commits = commits or ["abc12345"]
+        self.base_commits = base_commits or []
         self.check_runs = (
             check_runs
             if check_runs is not None
@@ -132,12 +134,14 @@ class _MockGitHubMergeApi:
         if method == "GET" and path == "/repos/octo-org/demo-app/pulls/7/reviews":
             return httpx.Response(200, json=self.reviews)
         if method == "GET" and path.startswith("/repos/octo-org/demo-app/compare/"):
-            base, _, _head = path.rsplit("/", 1)[1].partition("...")
-            if base == "missing0":
+            base, _, head = path.rsplit("/", 1)[1].partition("...")
+            if "missing0" in (base, head):
                 return httpx.Response(404, json={"message": "Not Found"})
-            return httpx.Response(
-                200, json={"status": "ahead" if base in self.commits else "diverged"}
-            )
+            if base == self.pr["base"]["sha"]:  # is head already in the base branch?
+                status = "behind" if head in self.base_commits else "ahead"
+            else:  # is base still in the PR head's history?
+                status = "ahead" if base in self.commits + self.base_commits else "diverged"
+            return httpx.Response(200, json={"status": status})
         if method == "GET" and path.endswith("/check-runs"):
             return httpx.Response(200, json={"check_runs": self.check_runs})
         if method == "GET" and path.endswith("/status"):
@@ -552,24 +556,39 @@ def _bot_review(sha: str, login: str = "mira-bot[bot]") -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("reviews", "commits", "expected_method"),
+    ("reviews", "commits", "base_commits", "expected_method"),
     [
         # Fix commits pushed on top of the first reviewed commit: squash them away.
-        ([_bot_review("old11111"), _bot_review("abc12345")], ["old11111", "abc12345"], "squash"),
+        (
+            [_bot_review("old11111"), _bot_review("abc12345")],
+            ["old11111", "abc12345"],
+            [],
+            "squash",
+        ),
         # Reviewed once at the head: keep the author's commits.
-        ([_bot_review("abc12345")], ["first000", "abc12345"], "merge"),
+        ([_bot_review("abc12345")], ["first000", "abc12345"], [], "merge"),
         # Force-pushed tidy history: the first reviewed commit is gone, keep commits.
-        ([_bot_review("gone9999"), _bot_review("abc12345")], ["abc12345"], "merge"),
+        ([_bot_review("gone9999"), _bot_review("abc12345")], ["abc12345"], [], "merge"),
         # Only a human reviewed the older commit.
-        ([_bot_review("old11111", login="octo-dev")], ["old11111", "abc12345"], "merge"),
+        ([_bot_review("old11111", login="octo-dev")], ["old11111", "abc12345"], [], "merge"),
         # Reviewed commit no longer exists on GitHub: lookup error falls back to merge.
-        ([_bot_review("missing0"), _bot_review("abc12345")], ["abc12345"], "merge"),
+        ([_bot_review("missing0"), _bot_review("abc12345")], ["abc12345"], [], "merge"),
+        # Stacked PR: the reviewed commit landed in base through another PR, keep commits.
+        (
+            [_bot_review("shared11"), _bot_review("abc12345")],
+            ["abc12345"],
+            ["shared11"],
+            "merge",
+        ),
     ],
 )
 async def test_auto_method_squashes_only_after_fix_rounds(
-    reviews: list[dict[str, Any]], commits: list[str], expected_method: str
+    reviews: list[dict[str, Any]],
+    commits: list[str],
+    base_commits: list[str],
+    expected_method: str,
 ) -> None:
-    api = _MockGitHubMergeApi(reviews=reviews, commits=commits)
+    api = _MockGitHubMergeApi(reviews=reviews, commits=commits, base_commits=base_commits)
     outcome = await maybe_auto_merge(
         cfg=AutoMergeConfig(enabled=True, repos=["octo-org/demo-app"], method="auto"),
         provider=_DummyProvider(),
