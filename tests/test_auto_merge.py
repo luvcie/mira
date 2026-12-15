@@ -131,8 +131,13 @@ class _MockGitHubMergeApi:
             )
         if method == "GET" and path == "/repos/octo-org/demo-app/pulls/7/reviews":
             return httpx.Response(200, json=self.reviews)
-        if method == "GET" and path == "/repos/octo-org/demo-app/pulls/7/commits":
-            return httpx.Response(200, json=[{"sha": sha} for sha in self.commits])
+        if method == "GET" and path.startswith("/repos/octo-org/demo-app/compare/"):
+            base, _, _head = path.rsplit("/", 1)[1].partition("...")
+            if base == "missing0":
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(
+                200, json={"status": "ahead" if base in self.commits else "diverged"}
+            )
         if method == "GET" and path.endswith("/check-runs"):
             return httpx.Response(200, json={"check_runs": self.check_runs})
         if method == "GET" and path.endswith("/status"):
@@ -557,6 +562,8 @@ def _bot_review(sha: str, login: str = "mira-bot[bot]") -> dict[str, Any]:
         ([_bot_review("gone9999"), _bot_review("abc12345")], ["abc12345"], "merge"),
         # Only a human reviewed the older commit.
         ([_bot_review("old11111", login="octo-dev")], ["old11111", "abc12345"], "merge"),
+        # Reviewed commit no longer exists on GitHub: lookup error falls back to merge.
+        ([_bot_review("missing0"), _bot_review("abc12345")], ["abc12345"], "merge"),
     ],
 )
 async def test_auto_method_squashes_only_after_fix_rounds(

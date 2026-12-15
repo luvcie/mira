@@ -235,10 +235,13 @@ async def _has_fix_rounds(
     )
     if not first_reviewed or first_reviewed == head_sha:
         return False
-    commits, _err = await _fetch_paginated(
-        client, f"/repos/{owner}/{repo}/pulls/{number}/commits", params={"per_page": 100}
-    )
-    return any(c.get("sha") == first_reviewed for c in commits or [])
+    # Compare has no commit cap (the PR commits list stops at 250). "ahead" means the
+    # reviewed commit is still an ancestor of head; a force-push makes it "diverged".
+    try:
+        resp = await client.get(f"/repos/{owner}/{repo}/compare/{first_reviewed}...{head_sha}")
+        return resp.status_code < 300 and resp.json().get("status") == "ahead"
+    except (httpx.HTTPError, ValueError):
+        return False
 
 
 async def _has_human_changes_requested(
