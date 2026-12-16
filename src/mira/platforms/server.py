@@ -129,7 +129,7 @@ def create_app(
 
         from mira.fork.startup import start_background_tasks
 
-        fork_tasks = start_background_tasks()
+        fork_tasks = start_background_tasks(app_auth)
 
         yield
         for fork_task in fork_tasks:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -142,8 +143,8 @@ async def react_pr_merged(provider: Any, pr_ref: Any, *, enabled: bool) -> None:
 
 # Seconds between auto-merge re-checks while CI is still running.
 CI_POLL_SECONDS = 30.0
-# One background CI wait per PR, keyed by "owner/repo#number"; a newer one replaces it.
-# shortcut: waits live in memory and are lost on restart; re-check on CI webhooks if that matters.
+# One background CI wait per PR, keyed by "platform:owner/repo#number"; a newer one
+# replaces it. Waits are also saved (fork/ci_wait_store.py) and resumed after a restart.
 _ci_waits: dict[str, asyncio.Task[None]] = {}
 # Token of the newest evaluation per PR; only it may approve, merge, or start/keep a wait.
 # Entries are removed once that evaluation ends without leaving a wait behind.
@@ -162,12 +163,16 @@ async def maybe_run_auto_merge(
     result: Any,
     bot_name: str,
     platform: str,
+    wait_until: float | None = None,
 ) -> None:
     """Evaluate deployment-only safe auto-approve/auto-merge after a completed review.
 
     If CI is the only blocker and still running, re-check in the background until it
     finishes (up to ``auto_merge.ci_wait_minutes``) so a 5/5 review does not miss the merge.
+    ``wait_until`` (epoch seconds) keeps the original deadline when a saved wait resumes.
     """
+    from mira.fork import ci_wait_store
+
     # The newest evaluation owns the PR: drop any wait still holding an older review result.
     key = f"{platform}:{owner}/{repo}#{number}"
     token = object()
@@ -175,6 +180,7 @@ async def maybe_run_auto_merge(
     previous = _ci_waits.pop(key, None)
     if previous is not None and not previous.done():
         previous.cancel()
+    ci_wait_store.drop(key)
 
     def is_current() -> bool:
         return _ci_generation.get(key) is token
@@ -209,10 +215,13 @@ async def maybe_run_auto_merge(
             await react_pr_merged(provider, pr_ref, enabled=config.review.pr_reactions is True)
         return outcome
 
+    if wait_until is None:
+        wait_until = time.time() + config.auto_merge.ci_wait_minutes * 60
+
     async def wait_for_ci() -> None:
-        deadline = asyncio.get_running_loop().time() + config.auto_merge.ci_wait_minutes * 60
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (wait_until - time.time())
         try:
-            loop = asyncio.get_running_loop()
             while (remaining := deadline - loop.time()) > 0:
                 # The last sleep ends at the deadline, so the final check runs right then.
                 await asyncio.sleep(min(CI_POLL_SECONDS, remaining))
@@ -232,14 +241,39 @@ async def maybe_run_auto_merge(
         release()
         return
     # A newer evaluation that started while this one awaited owns the PR now.
-    if outcome.ci_pending and config.auto_merge.ci_wait_minutes > 0 and is_current():
+    if (
+        outcome.ci_pending
+        and config.auto_merge.ci_wait_minutes > 0
+        and wait_until > time.time()
+        and is_current()
+    ):
         logger.info("Auto-merge waiting for CI on %s", pr_url)
         task = asyncio.create_task(wait_for_ci())
         _ci_waits[key] = task
+        confidence = result.walkthrough.confidence_score if result.walkthrough else None
+        ci_wait_store.save(
+            key,
+            {
+                "platform": platform,
+                "owner": owner,
+                "repo": repo,
+                "number": number,
+                "pr_url": pr_url,
+                "head_sha": head_sha,
+                "bot_name": bot_name,
+                "score": confidence.score if confidence else config.auto_merge.min_confidence,
+                "reviewer_label": result.reviewer_label,
+                "wait_until": wait_until,
+            },
+        )
 
         def _forget(done: asyncio.Task[None]) -> None:
             if _ci_waits.get(key) is done:
                 del _ci_waits[key]
+            # A shutdown cancels the wait but keeps it saved for the next start; a newer
+            # evaluation already took over the saved entry.
+            if not done.cancelled() and is_current():
+                ci_wait_store.drop(key)
             release()
 
         task.add_done_callback(_forget)
