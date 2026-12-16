@@ -87,9 +87,13 @@ def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str =
         del entries[key]
         moved.append(key)
         new_key = f"{platform}:{owner}/{new}#{entry['number']}"
-        # A wait the PR already started under the new name is newer; it wins.
-        if any(k.lower() == new_key.lower() for k in entries):
+        clashes = [k for k in entries if k.lower() == new_key.lower()]
+        # A wait the PR already started under the new name is newer and wins; an
+        # unreadable entry there does not, and is replaced.
+        if any(isinstance(entries[k], dict) for k in clashes):
             continue
+        for k in clashes:
+            del entries[k]
         entries[new_key] = {
             **entry,
             "owner": owner,
