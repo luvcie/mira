@@ -38,12 +38,15 @@ async def renamed_to(auth: Any, installation_id: int, owner: str, repo: str) -> 
     if resp.status_code != 200:
         raise LookupInconclusive(f"HTTP {resp.status_code}")
     try:
-        full_name = str(resp.json()["full_name"])
+        full_name = resp.json()["full_name"]
     except Exception as exc:
         raise LookupInconclusive("unreadable response") from exc
-    new_owner, _, new = full_name.partition("/")
+    parts = full_name.split("/") if isinstance(full_name, str) else []
+    if len(parts) != 2 or not all(parts):
+        raise LookupInconclusive(f"unexpected full_name {full_name!r}")
+    new_owner, new = parts
     # Owner spelling must match exactly: the registry keys on it, so an owner change,
     # even in case only, goes through the normal remove/add path.
-    if new_owner != owner or not new or new == repo:
+    if new_owner != owner or new == repo:
         return None
     return new

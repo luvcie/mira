@@ -271,13 +271,18 @@ def test_sync_moves_a_repo_renamed_while_the_webhook_was_missed(
         assert repo.installation_id == 7 and repo.private is True
 
 
-@pytest.mark.parametrize("failure", ["503", "timeout"])
+@pytest.mark.parametrize("failure", ["503", "timeout", "null", "no-slash"])
 def test_sync_keeps_the_repo_when_github_gives_no_clear_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     import httpx
 
-    response = httpx.Response(503) if failure == "503" else httpx.ReadTimeout("slow")
+    response = {
+        "503": httpx.Response(503),
+        "timeout": httpx.ReadTimeout("slow"),
+        "null": httpx.Response(200, json={"full_name": None}),
+        "no-slash": httpx.Response(200, json={"full_name": "new"}),
+    }[failure]
     db, body = _sync(tmp_path, monkeypatch, response)
 
     assert body["removed"] == 0 and body["renamed"] == 0
@@ -314,3 +319,31 @@ def test_rename_keeps_a_policy_already_saved_under_the_new_name(
     assert db.get_setting("p:new") == "new-policy"
     assert db.get_setting("p:old") is None
     assert db.get_repo("o", "new") is not None
+
+
+def test_sync_keeps_repos_of_an_installation_it_could_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    db = _sqlite_setup(tmp_path, monkeypatch)
+    db.register_repo("o", "old", installation_id=7)
+    db.register_repo("p", "kept", installation_id=8)
+    client = _sync_client(db, monkeypatch)
+    auth = AsyncMock()
+    auth.list_installations.return_value = [{"id": 7}, {"id": 8}]
+
+    async def listing(inst_id: int) -> list[dict]:
+        if inst_id == 8:
+            raise RuntimeError("GitHub is down")
+        return [{"full_name": "o/old"}]
+
+    auth.list_installation_repos.side_effect = listing
+    with (
+        patch("mira.platforms.github.auth.GitHubAppAuth", return_value=auth),
+        patch("mira.platforms.github.webhook._count_files_for_repos", new=AsyncMock()),
+    ):
+        body = client.post("/api/repos/sync").json()
+
+    assert body["removed"] == 0
+    assert db.get_repo("p", "kept") is not None
