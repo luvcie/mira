@@ -1313,6 +1313,9 @@ async def test_sweep_orphan_threads_cleans_only_old_unsettled_mira_threads(
         }
 
     threads = [
+        _thread("no-tz", "Mira Review [review] luvcie/mira#2", "2026-12-15T19:06:00"),
+        _thread("other-purpose", "Mira Review [manual] unrelated work", old),
+        _thread("no-boundary", "Mira Review [review]x", old),
         _thread("orphan-review", "Mira Review [review] luvcie/mira#4", old),
         _thread("orphan-index", "Mira Review [indexing] luvcie/mira", old),
         _thread("fresh", "Mira Review [review] luvcie/mira#5", new),  # this process's
@@ -1341,3 +1344,34 @@ async def test_sweep_orphan_threads_cleans_only_old_unsettled_mira_threads(
     assert swept == 2
     assert mock.interrupted_threads == ["orphan-review", "orphan-index"]
     assert deleted == ["orphan-review", "orphan-index"]
+
+
+@pytest.mark.asyncio
+async def test_sweep_does_not_count_a_thread_it_failed_to_stop() -> None:
+    from datetime import UTC, datetime
+
+    from mira.llm.t3code import provider as t3_provider_mod
+
+    threads = [
+        {
+            "threadId": "stuck",
+            "title": "Mira Review [review] luvcie/mira#4",
+            "createdAt": "2026-12-15T19:06:00.000Z",
+            "creationSource": "mcp",
+            "settled": False,
+        }
+    ]
+
+    async def _handler(srv: MockT3McpServer, name: str, args: dict[str, Any]):
+        if name == "t3_thread_list":
+            return {"isError": False, "structuredContent": {"threads": threads}}
+        if name == "t3_thread_interrupt":
+            return {"isError": True, "content": [{"type": "text", "text": "boom"}]}
+        return None
+
+    mock = MockT3McpServer(handler=_handler)
+    t3 = T3CodeConfig(endpoint="http://127.0.0.1:13773/mcp", settle_threads=False)
+    swept = await t3_provider_mod.sweep_orphan_threads(
+        t3, started_at=datetime(2026, 12, 16, 9, 0, tzinfo=UTC), transport=mock.transport()
+    )
+    assert swept == 0

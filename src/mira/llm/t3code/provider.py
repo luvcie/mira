@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from mira.config import LLMConfig
 from mira.llm.t3code.client import T3CodeMcpClient, T3CodeMcpError, delete_thread_via_ws
 from mira.llm.t3code.models import (
+    T3_ROUTING_STAGES,
     T3_RUNTIME_MODE_ORDER,
     T3CapabilitiesSnapshot,
     T3CodeConfig,
@@ -254,7 +255,9 @@ async def sweep_orphan_threads(
     shortcut: a `mira review` CLI run started before the server is swept too; key
     threads by process if both run side by side.
     """
-    title_re = re.compile(rf"^{re.escape(t3.title_prefix)} \[(\w+)\]")
+    # Exactly the launcher's format: f"{title_prefix} [{purpose}] {title_hint}".
+    stages = "|".join(T3_ROUTING_STAGES)
+    title_re = re.compile(rf"^{re.escape(t3.title_prefix)} \[({stages})\](?: |$)")
     async with T3CodeMcpClient(
         endpoint=t3.endpoint,
         bearer_token=resolve_t3code_token(t3),
@@ -282,21 +285,30 @@ async def sweep_orphan_threads(
                 created = datetime.fromisoformat(str(thread.get("createdAt") or ""))
             except ValueError:
                 continue
-            if created >= started_at:
+            # Without a timezone the thread's age is unknown, so leave it alone.
+            if created.tzinfo is None or created >= started_at:
                 continue
-            with suppress(Exception):
+            cleaned = False
+            try:
                 await client.interrupt_thread(
                     thread_id=tid,
                     stop=True,
                     reason="Mira restarted; thread left over from an earlier run",
                     environment_id=t3.environment_id,
                 )
+                cleaned = True
+            except Exception as exc:
+                logger.debug("Could not interrupt leftover T3 Code thread %s: %s", tid, exc)
             if t3.settle_threads:
-                with suppress(Exception):
+                try:
                     await _cleanup_thread_with_config(
                         client, t3, tid, purpose=match.group(1), failed=True
                     )
-            swept += 1
+                    cleaned = True
+                except Exception as exc:
+                    logger.warning("Could not clean up leftover T3 Code thread %s: %s", tid, exc)
+            if cleaned:
+                swept += 1
     if swept:
         logger.info("Cleaned up %d T3 Code thread(s) left over from an earlier run", swept)
     return swept
