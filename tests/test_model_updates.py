@@ -1,4 +1,5 @@
-from mira.fork.model_updates import newer_models
+from mira.fork.model_updates import newer_models, pinned_model_specs
+from mira.llm.t3code.models import T3CodeConfig, T3CodeFallbackConfig
 
 CATALOG = [
     "codex::gpt-6.2-sol",
@@ -42,5 +43,32 @@ def test_latest_pins_other_lines_and_unversioned_models_are_quiet() -> None:
 
 
 def test_date_stamps_are_not_versions() -> None:
-    catalog = ["claudeAgent::claude-sonnet-5-5-20261201"]
-    assert newer_models(["claudeAgent::claude-sonnet-5-5"], catalog) == {}
+    catalog = [
+        "claudeAgent::claude-sonnet-5-5-20261201",
+        "codex::gpt-6.2-astra-2026-12-01",
+        "codex::gpt-6.3-sol-2026-12-01",
+    ]
+    assert newer_models(["claudeAgent::claude-sonnet-5-5", "codex::gpt-6.2-astra"], catalog) == {}
+    # A dated build of a genuinely newer version is still reported.
+    assert newer_models(["codex::gpt-6.2-sol"], catalog) == {
+        "codex::gpt-6.2-sol": "codex::gpt-6.3-sol-2026-12-01"
+    }
+
+
+def test_long_dotted_versions_are_compared() -> None:
+    catalog = ["opencode::deepseek-v4.2.2-flash", "opencode::model-1.10.0"]
+    assert newer_models(["opencode::deepseek-v4.2.1-flash", "opencode::model-1.9.12"], catalog) == {
+        "opencode::deepseek-v4.2.1-flash": "opencode::deepseek-v4.2.2-flash",
+        "opencode::model-1.9.12": "opencode::model-1.10.0",
+    }
+
+
+def test_disabled_fallback_targets_are_not_pinned() -> None:
+    class _Llm:
+        t3code = T3CodeConfig(
+            fallback=T3CodeFallbackConfig(enabled=False, targets=["codex::gpt-6.2-sol"])
+        )
+
+    assert pinned_model_specs(_Llm(), {"review": "codex::gpt-6.3-astra"}) == [
+        "codex::gpt-6.3-astra"
+    ]

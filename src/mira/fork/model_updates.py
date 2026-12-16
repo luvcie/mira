@@ -21,11 +21,13 @@ _VERSION_TOKEN = re.compile(r"v?(\d+(?:\.\d+)*)")
 def _line_and_version(model_id: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
     line: list[str] = []
     version: list[int] = []
-    for token in re.split(r"[-_/]", model_id.strip().lower()):
+    # Date stamps (2026-12-01, 20261201) mark builds, not versions.
+    normalized = re.sub(r"[-_]\d{4}[-_]\d{2}[-_]\d{2}$", "", model_id.strip().lower())
+    for token in re.split(r"[-_/]", normalized):
         match = _VERSION_TOKEN.fullmatch(token)
         if match is None:
             line.append(token)
-        elif len(token) < 6:  # 6+ digit numbers are date stamps, not versions
+        elif not re.fullmatch(r"\d{6,}", match.group(1)):
             version.extend(int(part) for part in match.group(1).split("."))
     return tuple(line), tuple(version)
 
@@ -60,7 +62,8 @@ def pinned_model_specs(effective_llm: Any, routing: dict[str, str]) -> list[str]
     """Every model spec Mira may run: stage routes, fallback chain and cross-model pool."""
     t3 = effective_llm.t3code
     specs = [s for s in routing.values() if s]
-    specs += list(t3.fallback.targets)
+    if t3.fallback.enabled:
+        specs += list(t3.fallback.targets)
     pool = t3.cross_model
     for candidate in [pool.default_target, *pool.candidates]:
         if candidate is not None:
