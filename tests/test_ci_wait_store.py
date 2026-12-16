@@ -288,11 +288,18 @@ async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
             "github:acme/app#9": wait(9, "https://github.com/Acme/App/pull/9"),
             # Unusable for a resume (bad number), so it does not count as newer.
             "github:ACME/app2#9": {**wait(9, "https://github.com/acme/app2/pull/9"), "number": "x"},
+            "github:acme/app2#10": {
+                **wait(10, "https://github.com/acme/app2/pull/10"),
+                "score": 1e309,
+            },
+            "github:acme/app#10": wait(10, "https://github.com/Acme/App/pull/10"),
+            "github:acme/app2#11": {**wait(11, "x"), "platform": "gitlab"},
+            "github:acme/app#11": wait(11, "https://github.com/Acme/App/pull/11"),
         }
     )
     monkeypatch.setattr(ci_wait_store, "resume_pending_waits", AsyncMock(return_value=0))
 
-    assert ci_wait_store.follow_rename(object(), "acme", "app", "app2") == 2
+    assert ci_wait_store.follow_rename(object(), "acme", "app", "app2") == 4
 
     saved = ci_wait_store.load()
     assert saved["github:acme/app#8"] == "garbage"
@@ -300,4 +307,6 @@ async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
     assert saved["github:acme/app2#9"]["pr_url"] == "https://github.com/acme/app2/pull/9"
     assert saved["github:acme/app2#9"]["owner"] == "acme"
     assert "github:ACME/app2#9" not in saved
+    assert saved["github:acme/app2#10"]["score"] == 5  # overflowing entry replaced
+    assert saved["github:acme/app2#11"]["platform"] == "github"
     assert "github:Acme/App#7" not in saved

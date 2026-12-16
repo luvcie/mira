@@ -80,13 +80,15 @@ _FIELDS = (
 )
 
 
-def _readable(entry: object) -> bool:
+def _readable(entry: object, platform: str) -> bool:
     """Whether a resume could read this wait: every field there, and in the right shape."""
     if not isinstance(entry, dict) or not all(f in entry for f in _FIELDS):
         return False
+    if entry["platform"] != platform:
+        return False  # resume_pending_waits drops other platforms
     try:
         int(entry["number"]), int(entry["score"]), float(entry["wait_until"])
-    except (TypeError, ValueError):
+    except Exception:  # TypeError, ValueError, OverflowError: a resume would fail too
         return False
     text = ("platform", "owner", "repo", "pr_url", "head_sha", "bot_name")
     return all(isinstance(entry[f], str) and entry[f] for f in text)
@@ -107,7 +109,7 @@ def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str =
     for key, entry in list(entries.items()):
         if not key.lower().startswith(prefix):
             continue
-        if not _readable(entry):
+        if not _readable(entry, platform):
             logger.warning("Leaving unreadable CI wait %s in place", key)
             continue
         del entries[key]
@@ -116,7 +118,7 @@ def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str =
         clashes = [k for k in entries if k.lower() == new_key.lower()]
         # A wait the PR already started under the new name is newer and wins; an
         # unreadable entry there does not, and is replaced.
-        if any(_readable(entries[k]) for k in clashes):
+        if any(_readable(entries[k], platform) for k in clashes):
             continue
         for k in clashes:
             del entries[k]
