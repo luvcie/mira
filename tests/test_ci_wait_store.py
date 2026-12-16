@@ -183,3 +183,36 @@ async def test_expired_deadline_does_not_start_a_wait(db: _FakeDb) -> None:
         await reactions.maybe_run_auto_merge(**_kwargs(wait_until=time.time() - 1))
     assert KEY not in reactions._ci_waits
     assert ci_wait_store.load() == {}
+
+
+@pytest.mark.asyncio
+async def test_expired_cleanup_keeps_a_wait_a_newer_review_saved(
+    db: _FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = {
+        "platform": "github",
+        "owner": "acme",
+        "repo": "app",
+        "pr_url": "https://github.com/acme/app/pull/1",
+        "head_sha": "abc12345",
+        "bot_name": "mira-bot",
+        "score": 5,
+        "reviewer_label": "",
+    }
+    live = {**base, "number": 1, "wait_until": time.time() + 120}
+    expired = {**base, "number": 2, "wait_until": 1.0}
+    fresh = {**expired, "head_sha": "newer000", "wait_until": time.time() + 300}
+    ci_wait_store._write({"github:acme/app#1": live, "github:acme/app#2": expired})
+
+    async def lookup(*_args: Any) -> int:
+        # While GitHub answers for PR 1, a review of PR 2 saves a fresh wait.
+        ci_wait_store.save("github:acme/app#2", fresh)
+        return 42
+
+    monkeypatch.setattr(ci_wait_store, "_installation_id", lookup)
+    with (
+        patch("mira.fork.reactions.maybe_run_auto_merge", AsyncMock()),
+        patch("mira.config.load_config", return_value=MiraConfig()),
+    ):
+        await ci_wait_store.resume_pending_waits(AsyncMock())
+    assert ci_wait_store.load()["github:acme/app#2"] == fresh
