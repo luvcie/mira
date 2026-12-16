@@ -274,7 +274,7 @@ async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
             "github:acme/app#8": "garbage",
             "github:Acme/App2#7": newer,
             "github:acme/app#9": {"number": 9, "pr_url": "https://github.com/Acme/App/pull/9"},
-            "github:ACME/app2#9": "unreadable",
+            "github:ACME/app2#9": {},
         }
     )
     monkeypatch.setattr(ci_wait_store, "resume_pending_waits", AsyncMock(return_value=0))
