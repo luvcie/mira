@@ -81,7 +81,15 @@ _FIELDS = (
 
 
 def _readable(entry: object) -> bool:
-    return isinstance(entry, dict) and all(f in entry for f in _FIELDS)
+    """Whether a resume could read this wait: every field there, and in the right shape."""
+    if not isinstance(entry, dict) or not all(f in entry for f in _FIELDS):
+        return False
+    try:
+        int(entry["number"]), int(entry["score"]), float(entry["wait_until"])
+    except (TypeError, ValueError):
+        return False
+    text = ("platform", "owner", "repo", "pr_url", "head_sha", "bot_name")
+    return all(isinstance(entry[f], str) and entry[f] for f in text)
 
 
 def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str = "github") -> int:
