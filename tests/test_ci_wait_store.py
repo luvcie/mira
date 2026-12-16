@@ -129,8 +129,52 @@ async def test_resume_restarts_live_waits_with_their_deadline(
     assert call["wait_until"] == deadline
     assert call["result"].walkthrough.confidence_score.score == 5
     assert call["result"].reviewer_label == "6.3 Astra (high)"
-    # The expired entry is gone; a live one saves itself again when its wait starts.
-    assert ci_wait_store.load() == {}
+    # The expired entry is dropped; the live one stays until its own wait replaces it.
+    assert list(ci_wait_store.load()) == [KEY]
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_entries_when_github_is_not_configured(db: _FakeDb) -> None:
+    ci_wait_store._write({KEY: {"platform": "github", "wait_until": time.time() + 60}})
+    assert await ci_wait_store.resume_pending_waits(None) == 0
+    assert KEY in ci_wait_store.load()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["running", "replaced"])
+async def test_resume_skips_a_pr_a_newer_review_already_took(
+    db: _FakeDb, monkeypatch: pytest.MonkeyPatch, newer: str
+) -> None:
+    entry = {
+        "platform": "github",
+        "owner": "acme",
+        "repo": "app",
+        "number": 7,
+        "pr_url": "https://github.com/acme/app/pull/7",
+        "head_sha": "abc12345",
+        "bot_name": "mira-bot",
+        "score": 5,
+        "reviewer_label": "",
+        "wait_until": time.time() + 120,
+    }
+    ci_wait_store._write({KEY: entry})
+
+    async def lookup(*_args: Any) -> int:
+        # A webhook review lands while the resume waits on GitHub.
+        if newer == "running":
+            monkeypatch.setitem(reactions._ci_generation, KEY, object())
+        else:
+            ci_wait_store.save(KEY, {**entry, "head_sha": "newer000"})
+        return 42
+
+    monkeypatch.setattr(ci_wait_store, "_installation_id", lookup)
+    run = AsyncMock()
+    with (
+        patch("mira.fork.reactions.maybe_run_auto_merge", run),
+        patch("mira.config.load_config", return_value=MiraConfig()),
+    ):
+        assert await ci_wait_store.resume_pending_waits(AsyncMock()) == 0
+    run.assert_not_called()
 
 
 @pytest.mark.asyncio

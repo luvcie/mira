@@ -77,21 +77,19 @@ async def _installation_id(app_auth: Any, owner: str, repo: str) -> int:
 async def resume_pending_waits(app_auth: Any) -> int:
     """Restart the CI waits a previous process saved; expired ones are dropped."""
     from mira.config import load_config
-    from mira.fork.reactions import maybe_run_auto_merge
+    from mira.fork import reactions
     from mira.models import ReviewResult, WalkthroughConfidenceScore, WalkthroughResult
     from mira.providers import create_provider
 
     entries = load()
-    if not entries:
-        return 0
-    _write({})  # each resumed wait saves itself again if CI is still running
-    if app_auth is None:
+    if not entries or app_auth is None:
         return 0
     config = load_config()
     resumed = 0
     for key, entry in entries.items():
         try:
             if entry.get("platform") != "github" or float(entry["wait_until"]) <= time.time():
+                drop(key)
                 continue
             owner, repo = str(entry["owner"]), str(entry["repo"])
             installation_id = await _installation_id(app_auth, owner, repo)
@@ -103,8 +101,11 @@ async def resume_pending_waits(app_auth: Any) -> int:
                 walkthrough=WalkthroughResult(confidence_score=score),
                 reviewer_label=str(entry.get("reviewer_label") or ""),
             )
+            # Webhooks are live already: a review that ran since boot owns the PR now.
+            if key in reactions._ci_generation or load().get(key) != entry:
+                continue
             logger.info("Resuming auto-merge CI wait for %s", entry["pr_url"])
-            await maybe_run_auto_merge(
+            await reactions.maybe_run_auto_merge(
                 config=config,
                 provider=provider,
                 owner=owner,
