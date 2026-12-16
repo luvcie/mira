@@ -127,7 +127,13 @@ def create_app(
             )
         )
 
+        from mira.fork.startup import start_background_tasks
+
+        fork_tasks = start_background_tasks()
+
         yield
+        for fork_task in fork_tasks:
+            fork_task.cancel()
         if backfill_task is not None and not backfill_task.done():
             backfill_task.cancel()
         if forgejo_auth is not None and not fj_task.done():

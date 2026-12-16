@@ -17,6 +17,7 @@ import time
 import uuid
 import weakref
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -237,6 +238,68 @@ async def cleanup_live_threads(*, timeout: float = 10.0) -> int:
         logger.warning("Timed out cleaning up %d T3 Code thread(s) on shutdown", len(pending))
         return 0
     return sum(1 for r in results if r is True)
+
+
+async def sweep_orphan_threads(
+    t3: T3CodeConfig,
+    *,
+    started_at: datetime,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """Stop and clean up Mira threads that an earlier process left behind (e.g. a crash).
+
+    Only threads Mira launched over MCP, titled with ``title_prefix``, created before
+    this process started and not yet settled are touched; they follow the same
+    interrupt + ``thread_cleanup`` path as a graceful shutdown.
+    shortcut: a `mira review` CLI run started before the server is swept too; key
+    threads by process if both run side by side.
+    """
+    title_re = re.compile(rf"^{re.escape(t3.title_prefix)} \[(\w+)\]")
+    async with T3CodeMcpClient(
+        endpoint=t3.endpoint,
+        bearer_token=resolve_t3code_token(t3),
+        mode_limit=f"{t3.runtime_mode}/{t3.interaction_mode}",
+        http_timeout=15.0,
+        transport=transport,
+    ) as client:
+        # shortcut: one page of the 100 most recent threads; page through if orphans pile up.
+        listing = await client.list_threads(
+            all_projects=True, limit=100, environment_id=t3.environment_id
+        )
+        swept = 0
+        for thread in listing.get("threads") or []:
+            tid = str(thread.get("threadId") or "")
+            match = title_re.match(str(thread.get("title") or ""))
+            if (
+                not tid
+                or not match
+                or thread.get("creationSource") != "mcp"
+                or thread.get("settled")
+                or tid in _live_threads
+            ):
+                continue
+            try:
+                created = datetime.fromisoformat(str(thread.get("createdAt") or ""))
+            except ValueError:
+                continue
+            if created >= started_at:
+                continue
+            with suppress(Exception):
+                await client.interrupt_thread(
+                    thread_id=tid,
+                    stop=True,
+                    reason="Mira restarted; thread left over from an earlier run",
+                    environment_id=t3.environment_id,
+                )
+            if t3.settle_threads:
+                with suppress(Exception):
+                    await _cleanup_thread_with_config(
+                        client, t3, tid, purpose=match.group(1), failed=True
+                    )
+            swept += 1
+    if swept:
+        logger.info("Cleaned up %d T3 Code thread(s) left over from an earlier run", swept)
+    return swept
 
 
 def _get_concurrency_semaphore(endpoint: str, limit: int) -> asyncio.Semaphore:

@@ -1282,3 +1282,62 @@ async def test_delete_thread_via_ws_returns_false_on_silent_timeout(
         "http://127.0.0.1:13773/mcp", thread_id="t1", token="tok", timeout=0.2
     )
     assert ok is False
+
+
+@pytest.mark.asyncio
+async def test_sweep_orphan_threads_cleans_only_old_unsettled_mira_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from mira.llm.t3code import provider as t3_provider_mod
+
+    deleted: list[str] = []
+
+    async def _fake_delete(
+        endpoint: str, *, thread_id: str, token: str, timeout: float = 15.0
+    ) -> bool:
+        deleted.append(thread_id)
+        return True
+
+    old, new = "2026-12-15T19:06:00.000Z", "2026-12-16T09:00:01.000Z"
+
+    def _thread(tid: str, title: str, created: str, **extra: Any) -> dict[str, Any]:
+        return {
+            "threadId": tid,
+            "title": title,
+            "createdAt": created,
+            "creationSource": "mcp",
+            "settled": False,
+            **extra,
+        }
+
+    threads = [
+        _thread("orphan-review", "Mira Review [review] luvcie/mira#4", old),
+        _thread("orphan-index", "Mira Review [indexing] luvcie/mira", old),
+        _thread("fresh", "Mira Review [review] luvcie/mira#5", new),  # this process's
+        _thread("settled", "Mira Review [summary] luvcie/mira#3", old, settled=True),
+        _thread("user-web", "Mira Review [review] by hand", old, creationSource="web"),
+        _thread("other-agent", "Build Mira T3 Code Review Integration", old),
+    ]
+
+    async def _list(srv: MockT3McpServer, name: str, args: dict[str, Any]):
+        if name == "t3_thread_list":
+            return {"isError": False, "structuredContent": {"threads": threads}}
+        return None
+
+    monkeypatch.setattr(t3_provider_mod, "delete_thread_via_ws", _fake_delete)
+    cleanup_file = tmp_path / "cleanup.token"
+    cleanup_file.write_text("cleanup-tok\n", encoding="utf-8")
+    mock = MockT3McpServer(handler=_list)
+    t3 = T3CodeConfig(
+        endpoint="http://127.0.0.1:13773/mcp",
+        cleanup_token_file=str(cleanup_file),
+        thread_cleanup="delete_all",
+    )
+    swept = await t3_provider_mod.sweep_orphan_threads(
+        t3, started_at=datetime(2026, 12, 16, 9, 0, tzinfo=UTC), transport=mock.transport()
+    )
+    assert swept == 2
+    assert mock.interrupted_threads == ["orphan-review", "orphan-index"]
+    assert deleted == ["orphan-review", "orphan-index"]
