@@ -216,3 +216,30 @@ async def test_expired_cleanup_keeps_a_wait_a_newer_review_saved(
     ):
         await ci_wait_store.resume_pending_waits(AsyncMock())
     assert ci_wait_store.load()["github:acme/app#2"] == fresh
+
+
+@pytest.mark.asyncio
+async def test_rename_moves_a_running_wait_to_the_new_name(
+    db: _FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with patch("mira.core.auto_merge.maybe_auto_merge", AsyncMock(return_value=PENDING)):
+        await reactions.maybe_run_auto_merge(**_kwargs())
+    old_wait = reactions._ci_waits[KEY]
+    deadline = ci_wait_store.load()[KEY]["wait_until"]
+    other = {**ci_wait_store.load()[KEY], "repo": "other"}
+    ci_wait_store.save("github:acme/other#7", other)
+    resume = AsyncMock(return_value=1)
+    monkeypatch.setattr(ci_wait_store, "resume_pending_waits", resume)
+
+    assert ci_wait_store.follow_rename(object(), "acme", "app", "app2") == 1
+    for _ in range(3):  # let the cancelled wait run its done callback
+        await asyncio.sleep(0)
+
+    assert old_wait.cancelled()
+    saved = ci_wait_store.load()
+    assert KEY not in saved and saved["github:acme/other#7"] == other
+    moved = saved["github:acme/app2#7"]
+    assert moved["repo"] == "app2"
+    assert moved["pr_url"] == "https://github.com/acme/app2/pull/7"
+    assert moved["wait_until"] == deadline
+    resume.assert_awaited_once()

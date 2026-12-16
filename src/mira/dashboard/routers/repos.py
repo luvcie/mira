@@ -80,6 +80,7 @@ async def sync_repos(request: Request) -> dict:
 
     import asyncio as _asyncio
 
+    from mira.fork.ci_wait_store import follow_rename
     from mira.fork.repo_rename import LookupInconclusive, renamed_to
     from mira.platforms.github.auth import GitHubAppAuth
     from mira.platforms.github.webhook import _count_files_for_repos, move_renamed_repo
@@ -162,6 +163,7 @@ async def sync_repos(request: Request) -> dict:
                         if await _asyncio.to_thread(
                             move_renamed_repo, db_repo.owner, db_repo.repo, new_name
                         ):
+                            follow_rename(auth, db_repo.owner, db_repo.repo, new_name)
                             renamed += 1
                         continue
                 _api._app_db.unregister_repo(db_repo.owner, db_repo.repo, platform=db_repo.platform)

@@ -7,6 +7,7 @@ live checks (head SHA, CI, threads, labels, files) all run again on GitHub.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -59,6 +60,44 @@ def drop(key: str) -> None:
             _write(entries)
     except Exception as exc:
         logger.warning("Could not remove CI wait for %s: %s", key, exc)
+
+
+_resumes: set[asyncio.Task[int]] = set()
+
+
+def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str = "github") -> int:
+    """Move a renamed repo's CI waits to the new name and restart them there.
+
+    A running wait still calls GitHub with the old name, which only answers some of
+    those calls with a redirect, so it is cancelled and resumed from its saved entry.
+    """
+    from mira.fork import reactions
+
+    prefix = f"{platform}:{owner}/{old}#"
+    moved = 0
+    for key, entry in load().items():
+        if not key.startswith(prefix):
+            continue
+        # Clearing the generation first keeps the cancelled wait from dropping the entry.
+        reactions._ci_generation.pop(key, None)
+        task = reactions._ci_waits.pop(key, None)
+        if task is not None:
+            task.cancel()
+        drop(key)
+        save(
+            f"{platform}:{owner}/{new}#{entry['number']}",
+            {
+                **entry,
+                "repo": new,
+                "pr_url": str(entry["pr_url"]).replace(f"/{owner}/{old}/", f"/{owner}/{new}/"),
+            },
+        )
+        moved += 1
+    if moved and app_auth is not None:
+        task = asyncio.get_running_loop().create_task(resume_pending_waits(app_auth))
+        _resumes.add(task)
+        task.add_done_callback(_resumes.discard)
+    return moved
 
 
 async def _installation_id(app_auth: Any, owner: str, repo: str) -> int:

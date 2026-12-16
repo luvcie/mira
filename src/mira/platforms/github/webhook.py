@@ -1158,7 +1158,10 @@ async def handle_repo_renamed(
     old = payload.get("changes", {}).get("repository", {}).get("name", {}).get("from", "")
     if not (owner and old and new) or old == new:
         return
-    move_renamed_repo(owner, old, new)
+    if move_renamed_repo(owner, old, new):
+        from mira.fork.ci_wait_store import follow_rename
+
+        follow_rename(app_auth, owner, old, new)
 
 
 # The webhook and a repo sync can move the same repo at once.
