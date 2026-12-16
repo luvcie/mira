@@ -47,8 +47,14 @@ def test_date_stamps_are_not_versions() -> None:
         "claudeAgent::claude-sonnet-5-5-20261201",
         "codex::gpt-6.2-astra-2026-12-01",
         "codex::gpt-6.3-sol-2026-12-01",
+        "opencode::deepseek-v4.2-flash-2026-12-01-free",
     ]
-    assert newer_models(["claudeAgent::claude-sonnet-5-5", "codex::gpt-6.2-astra"], catalog) == {}
+    same_version = [
+        "claudeAgent::claude-sonnet-5-5",
+        "codex::gpt-6.2-astra",
+        "opencode::deepseek-v4.2-flash-free",  # date sits before a trailing qualifier
+    ]
+    assert newer_models(same_version, catalog) == {}
     # A dated build of a genuinely newer version is still reported.
     assert newer_models(["codex::gpt-6.2-sol"], catalog) == {
         "codex::gpt-6.2-sol": "codex::gpt-6.3-sol-2026-12-01"

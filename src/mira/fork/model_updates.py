@@ -22,7 +22,7 @@ def _line_and_version(model_id: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
     line: list[str] = []
     version: list[int] = []
     # Date stamps (2026-12-01, 20261201) mark builds, not versions.
-    normalized = re.sub(r"[-_]\d{4}[-_]\d{2}[-_]\d{2}$", "", model_id.strip().lower())
+    normalized = re.sub(r"[-_]\d{4}[-_]\d{2}[-_]\d{2}(?=[-_/]|$)", "", model_id.strip().lower())
     for token in re.split(r"[-_/]", normalized):
         match = _VERSION_TOKEN.fullmatch(token)
         if match is None:
