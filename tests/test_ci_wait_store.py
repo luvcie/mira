@@ -266,15 +266,28 @@ async def test_rename_keeps_everything_when_the_save_fails(
 async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
     db: _FakeDb, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    good = {"number": 7, "pr_url": "https://github.com/Acme/App/pull/7", "repo": "App"}
-    newer = {"number": 7, "pr_url": "https://github.com/acme/app2/pull/7", "head_sha": "new"}
+    def wait(number: int, url: str, **extra: Any) -> dict[str, Any]:
+        base = {"platform": "github", "owner": "Acme", "repo": "App", "head_sha": "abc"}
+        return {
+            **base,
+            "number": number,
+            "pr_url": url,
+            "bot_name": "b",
+            "score": 5,
+            "wait_until": time.time() + 60,
+            **extra,
+        }
+
+    good = wait(7, "https://github.com/Acme/App/pull/7")
+    newer = wait(7, "https://github.com/acme/app2/pull/7", head_sha="new")
     ci_wait_store._write(
         {
             "github:Acme/App#7": good,
             "github:acme/app#8": "garbage",
             "github:Acme/App2#7": newer,
-            "github:acme/app#9": {"number": 9, "pr_url": "https://github.com/Acme/App/pull/9"},
-            "github:ACME/app2#9": {},
+            "github:acme/app#9": wait(9, "https://github.com/Acme/App/pull/9"),
+            # Incomplete: missing what a resume needs, so it does not count as newer.
+            "github:ACME/app2#9": {"number": 9, "pr_url": "https://github.com/acme/app2/pull/9"},
         }
     )
     monkeypatch.setattr(ci_wait_store, "resume_pending_waits", AsyncMock(return_value=0))

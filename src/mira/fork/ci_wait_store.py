@@ -66,8 +66,22 @@ def drop(key: str) -> None:
 _resumes: set[asyncio.Task[int]] = set()
 
 
+# Everything resume_pending_waits reads from a saved wait.
+_FIELDS = (
+    "platform",
+    "owner",
+    "repo",
+    "number",
+    "pr_url",
+    "head_sha",
+    "bot_name",
+    "score",
+    "wait_until",
+)
+
+
 def _readable(entry: object) -> bool:
-    return isinstance(entry, dict) and "number" in entry and "pr_url" in entry
+    return isinstance(entry, dict) and all(f in entry for f in _FIELDS)
 
 
 def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str = "github") -> int:
