@@ -243,3 +243,45 @@ async def test_rename_moves_a_running_wait_to_the_new_name(
     assert moved["pr_url"] == "https://github.com/acme/app2/pull/7"
     assert moved["wait_until"] == deadline
     resume.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rename_keeps_everything_when_the_save_fails(
+    db: _FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with patch("mira.core.auto_merge.maybe_auto_merge", AsyncMock(return_value=PENDING)):
+        await reactions.maybe_run_auto_merge(**_kwargs())
+    wait = reactions._ci_waits[KEY]
+
+    def broken(entries: dict) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ci_wait_store, "_write", broken)
+    assert ci_wait_store.follow_rename(object(), "acme", "app", "app2") == 0
+    assert not wait.cancelled() and KEY in ci_wait_store.load()
+    await _stop(wait)
+
+
+@pytest.mark.asyncio
+async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
+    db: _FakeDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = {"number": 7, "pr_url": "https://github.com/Acme/App/pull/7", "repo": "App"}
+    newer = {"number": 7, "pr_url": "https://github.com/acme/app2/pull/7", "head_sha": "new"}
+    ci_wait_store._write(
+        {
+            "github:Acme/App#7": good,
+            "github:acme/app#8": "garbage",
+            "github:acme/app2#7": newer,
+            "github:acme/app#9": {"number": 9, "pr_url": "https://github.com/Acme/App/pull/9"},
+        }
+    )
+    monkeypatch.setattr(ci_wait_store, "resume_pending_waits", AsyncMock(return_value=0))
+
+    assert ci_wait_store.follow_rename(object(), "acme", "app", "app2") == 2
+
+    saved = ci_wait_store.load()
+    assert saved["github:acme/app#8"] == "garbage"
+    assert saved["github:acme/app2#7"] == newer
+    assert saved["github:acme/app2#9"]["pr_url"] == "https://github.com/acme/app2/pull/9"
+    assert "github:Acme/App#7" not in saved

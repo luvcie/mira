@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from functools import partial
 from typing import Any
@@ -73,31 +74,45 @@ def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str =
     """
     from mira.fork import reactions
 
-    prefix = f"{platform}:{owner}/{old}#"
-    moved = 0
-    for key, entry in load().items():
-        if not key.startswith(prefix):
+    prefix = f"{platform}:{owner}/{old}#".lower()
+    old_url = re.compile(rf"/{re.escape(owner)}/{re.escape(old)}/", re.IGNORECASE)
+    entries = load()
+    moved: list[str] = []
+    for key, entry in list(entries.items()):
+        if not key.lower().startswith(prefix):
             continue
+        if not isinstance(entry, dict) or "number" not in entry or "pr_url" not in entry:
+            logger.warning("Leaving unreadable CI wait %s in place", key)
+            continue
+        del entries[key]
+        moved.append(key)
+        # A wait the PR already started under the new name is newer; it wins.
+        entries.setdefault(
+            f"{platform}:{owner}/{new}#{entry['number']}",
+            {
+                **entry,
+                "repo": new,
+                "pr_url": old_url.sub(f"/{owner}/{new}/", str(entry["pr_url"]), count=1),
+            },
+        )
+    if not moved:
+        return 0
+    try:
+        _write(entries)  # one write: every wait moves, or none does
+    except Exception as exc:
+        logger.warning("Could not move CI waits for %s/%s -> %s: %s", owner, old, new, exc)
+        return 0
+    for key in moved:
         # Clearing the generation first keeps the cancelled wait from dropping the entry.
         reactions._ci_generation.pop(key, None)
         task = reactions._ci_waits.pop(key, None)
         if task is not None:
             task.cancel()
-        drop(key)
-        save(
-            f"{platform}:{owner}/{new}#{entry['number']}",
-            {
-                **entry,
-                "repo": new,
-                "pr_url": str(entry["pr_url"]).replace(f"/{owner}/{old}/", f"/{owner}/{new}/"),
-            },
-        )
-        moved += 1
-    if moved and app_auth is not None:
+    if app_auth is not None:
         task = asyncio.get_running_loop().create_task(resume_pending_waits(app_auth))
         _resumes.add(task)
         task.add_done_callback(_resumes.discard)
-    return moved
+    return len(moved)
 
 
 async def _installation_id(app_auth: Any, owner: str, repo: str) -> int:
