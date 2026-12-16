@@ -124,6 +124,15 @@ async def get_t3code_status(
         else:
             routing_out[stage] = cfg_spec
 
+    model_updates: dict[str, str] = {}
+    if connected:
+        from mira.fork.model_updates import newer_models, pinned_model_specs
+
+        model_updates = newer_models(
+            pinned_model_specs(effective_llm, routing_out),
+            [m["spec"] for p in providers_out if p["available"] for m in p["models"]],
+        )
+
     profiles_out = {
         name: {"description": prof.description, "security_only": prof.security_only}
         for name, prof in available_profiles(config.review.profiles).items()
@@ -164,6 +173,8 @@ async def get_t3code_status(
             "on_usage_limit": t3.fallback.on_usage_limit,
             "on_error": t3.fallback.on_error,
         },
+        # Pinned model spec -> newer spec of the same line that T3 Code now offers.
+        "model_updates": model_updates,
         "profile": config.review.profile or "",
         "profiles": profiles_out,
         "recent_reviews": recent_reviews,

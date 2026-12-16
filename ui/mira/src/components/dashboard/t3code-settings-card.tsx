@@ -252,6 +252,22 @@ export function T3CodeSettingsCard() {
               </p>
             )}
 
+            {Object.keys(status.model_updates ?? {}).length > 0 && (
+              <div
+                role="status"
+                className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-400"
+              >
+                <p className="font-medium">Newer models available</p>
+                <ul className="mt-1 space-y-0.5 font-mono">
+                  {Object.entries(status.model_updates ?? {}).map(([pinned, newer]) => (
+                    <li key={pinned}>
+                      {pinned} → {newer}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-sm font-medium">

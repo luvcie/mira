@@ -45,4 +45,7 @@ def start_background_tasks() -> list[asyncio.Task[Any]]:
                 "T3 Code leftover thread sweep",
             )
         )
+        from mira.fork.model_updates import warn_about_model_updates_forever
+
+        tasks.append(_spawn(warn_about_model_updates_forever(), "Newer model check"))
     return tasks

@@ -63,6 +63,8 @@ export interface T3CodeStatusResponse {
     on_usage_limit: boolean
     on_error: boolean
   }
+  // Pinned model spec -> newer spec of the same model line that T3 Code offers.
+  model_updates?: Record<string, string>
   profile: string
   profiles: Record<string, { description: string; security_only: boolean }>
   recent_reviews: {
