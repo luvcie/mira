@@ -1268,22 +1268,22 @@ class AppDatabase:
         One transaction: if rows already exist under the new name with the same
         key, it raises and leaves everything under the old name.
         """
-        stmts: list[tuple[str, tuple[str, ...]]]
-        if self.get_repo(owner, new, platform):
-            # A sync already registered the new name; drop the stale registry row.
-            stmts = [
+        stmts: list[tuple[str, tuple[str, ...]]] = []
+        if self.get_repo(owner, new, platform) and self.get_repo(owner, old, platform):
+            # A sync already registered the new name as a fresh, unindexed repo. The
+            # old row carries the index status, so it replaces the fresh one.
+            stmts.append(
                 (
                     "DELETE FROM repos WHERE platform=? AND owner=? AND repo=?",
-                    (platform, owner, old),
+                    (platform, owner, new),
                 )
-            ]
-        else:
-            stmts = [
-                (
-                    "UPDATE repos SET repo=? WHERE platform=? AND owner=? AND repo=?",
-                    (new, platform, owner, old),
-                )
-            ]
+            )
+        stmts.append(
+            (
+                "UPDATE repos SET repo=? WHERE platform=? AND owner=? AND repo=?",
+                (new, platform, owner, old),
+            )
+        )
         stmts.append(
             (
                 "UPDATE pr_review_progress SET repo=? WHERE platform=? AND owner=? AND repo=?",
@@ -1555,6 +1555,15 @@ class AppDatabase:
                     "INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
                     (key, value),
                 )
+
+    def delete_setting(self, key: str) -> None:
+        if self._backend == "sqlite":
+            assert self._sqlite_conn is not None
+            self._sqlite_conn.execute("DELETE FROM settings WHERE key=?", (key,))
+            self._sqlite_conn.commit()
+        else:
+            with self._pg_cursor() as cur:
+                cur.execute("DELETE FROM settings WHERE key=%s", (key,))
 
     @property
     def setup_complete(self) -> bool:

@@ -80,8 +80,9 @@ async def sync_repos(request: Request) -> dict:
 
     import asyncio as _asyncio
 
+    from mira.fork.repo_rename import renamed_to
     from mira.platforms.github.auth import GitHubAppAuth
-    from mira.platforms.github.webhook import _count_files_for_repos
+    from mira.platforms.github.webhook import _count_files_for_repos, move_renamed_repo
 
     auth = GitHubAppAuth(app_id=app_id, private_key=private_key)
 
@@ -121,6 +122,7 @@ async def sync_repos(request: Request) -> dict:
     # auth failure, misconfigured App ID, or transient GitHub outage would wipe
     # user data. Require positive confirmation before pruning.
     removed = 0
+    renamed = 0
     if installations_reachable and actual_repos:
         # Startup sync precedes the uninstall prompt. Keep the mapping until
         # the admin decides whether to erase this installation's history.
@@ -130,12 +132,28 @@ async def sync_repos(request: Request) -> dict:
             if db_repo.platform != "github" or db_repo.installation_id in pending:
                 continue
             if (db_repo.owner, db_repo.repo) not in actual_repos:
+                # A rename whose webhook was missed: move the data, don't start over.
+                new_name = (
+                    await renamed_to(auth, db_repo.installation_id, db_repo.owner, db_repo.repo)
+                    if db_repo.installation_id
+                    else None
+                )
+                if (
+                    new_name
+                    and (db_repo.owner, new_name) in actual_repos
+                    and await _asyncio.to_thread(
+                        move_renamed_repo, db_repo.owner, db_repo.repo, new_name
+                    )
+                ):
+                    renamed += 1
+                    continue
                 _api._app_db.unregister_repo(db_repo.owner, db_repo.repo, platform=db_repo.platform)
                 removed += 1
 
     return {
         "synced": len(actual_repos),
         "removed": removed,
+        "renamed": renamed,
         "installations_reachable": installations_reachable,
     }
 

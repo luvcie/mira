@@ -62,3 +62,20 @@ def save_policy(owner: str, repo: str, policy: MergePolicy) -> None:
     if _app_db is None:
         raise RuntimeError("dashboard database is not available")
     _app_db.set_setting(_key(owner, repo), policy.model_dump_json())
+
+
+def move_policy(owner: str, old: str, new: str) -> None:
+    """Carry a renamed repo's policy to its new name; one set under the new name wins."""
+    from mira.dashboard.api import _app_db
+
+    if _app_db is None:
+        return
+    try:
+        raw = _app_db.get_setting(_key(owner, old))
+        if raw is None or _key(owner, old) == _key(owner, new):
+            return
+        if _app_db.get_setting(_key(owner, new)) is None:
+            _app_db.set_setting(_key(owner, new), raw)
+        _app_db.delete_setting(_key(owner, old))
+    except Exception as exc:
+        logger.warning("Could not move merge policy %s/%s -> %s: %s", owner, old, new, exc)

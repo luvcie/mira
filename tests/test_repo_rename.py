@@ -51,12 +51,15 @@ async def test_repo_renamed_after_sync_drops_stale_registry_row(
     monkeypatch.delenv("DATABASE_URL", raising=False)
     db = AppDatabase(url=str(tmp_path / "app.db"), admin_password="admin")
     db.register_repo("o", "old")
+    db.set_repo_status("o", "old", "ready", files_indexed=12)
     db.register_repo("o", "new")  # a repo sync already picked up the new name
 
     db.rename_repo("o", "old", "new")
 
     assert [r.repo for r in db.get_repo_any_platform("o", "new")] == ["new"]
     assert db.get_repo("o", "old") is None
+    renamed = db.get_repo("o", "new")
+    assert renamed is not None and renamed.status == "ready" and renamed.files_indexed == 12
 
 
 def test_pg_rename_moves_rows_and_fences_a_running_index(postgres_url: str) -> None:
@@ -164,3 +167,68 @@ def test_pg_app_database_rename_moves_registry_and_history(postgres_url: str) ->
     with db._pg_cursor() as cur:
         cur.execute("SELECT repo FROM pull_requests")
         assert cur.fetchall() == [("new",)]
+
+
+async def test_repo_renamed_moves_the_merge_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mira.dashboard import api
+    from mira.fork.merge_policy import MergePolicy, load_policy, save_policy
+
+    db = _sqlite_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(api, "_app_db", db)
+    save_policy("o", "old", MergePolicy(keep_commits_for=["alice"]))
+
+    await webhook.handle_repo_renamed(_RENAMED, None, "mira")  # type: ignore[arg-type]
+
+    assert load_policy("o", "new").keep_commits_for == ["alice"]
+    assert db.get_setting("fork.merge_policy:o/old") is None
+
+
+def _sync_client(db: AppDatabase, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    from unittest.mock import AsyncMock
+
+    from fastapi.testclient import TestClient
+
+    from mira.dashboard import api
+    from mira.dashboard.auth import SESSION_COOKIE
+    from mira.platforms.server import create_app
+
+    monkeypatch.setattr(api, "_app_db", db)
+    monkeypatch.setenv("MIRA_GITHUB_APP_ID", "1")
+    monkeypatch.setenv("MIRA_GITHUB_PRIVATE_KEY", "synthetic")
+    auth = AsyncMock()
+    auth.get_bot_identity.return_value = "mira"
+    client = TestClient(create_app(auth, "secret", "mira"))
+    client.cookies.set(SESSION_COOKIE, db.create_session(1))
+    return client
+
+
+@pytest.mark.parametrize(("github_name", "kept"), [("o/new", True), ("someone/new", False)])
+def test_sync_moves_a_repo_renamed_while_the_webhook_was_missed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_name: str, kept: bool
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    db = _sqlite_setup(tmp_path, monkeypatch)
+    db.register_repo("o", "old", installation_id=7)
+    db.set_repo_status("o", "old", "ready", files_indexed=3)
+    client = _sync_client(db, monkeypatch)
+    auth = AsyncMock()
+    auth.list_installations.return_value = [{"id": 7}]
+    auth.list_installation_repos.return_value = [{"full_name": "o/new"}]
+    renamed_to = AsyncMock(return_value="new" if kept else None)
+
+    with (
+        patch("mira.platforms.github.auth.GitHubAppAuth", return_value=auth),
+        patch("mira.platforms.github.webhook._count_files_for_repos", new=AsyncMock()),
+        patch("mira.fork.repo_rename.renamed_to", new=renamed_to),
+    ):
+        body = client.post("/api/repos/sync").json()
+
+    renamed_to.assert_awaited_once_with(auth, 7, "o", "old")
+    assert body["renamed"] == int(kept)
+    assert db.get_repo("o", "old") is None
+    repo = db.get_repo("o", "new")
+    assert repo is not None and repo.status == ("ready" if kept else "pending")
+    assert (tmp_path / "o" / "new.db").exists() is kept
