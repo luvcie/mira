@@ -86,15 +86,16 @@ def follow_rename(app_auth: Any, owner: str, old: str, new: str, platform: str =
             continue
         del entries[key]
         moved.append(key)
+        new_key = f"{platform}:{owner}/{new}#{entry['number']}"
         # A wait the PR already started under the new name is newer; it wins.
-        entries.setdefault(
-            f"{platform}:{owner}/{new}#{entry['number']}",
-            {
-                **entry,
-                "repo": new,
-                "pr_url": old_url.sub(f"/{owner}/{new}/", str(entry["pr_url"]), count=1),
-            },
-        )
+        if any(k.lower() == new_key.lower() for k in entries):
+            continue
+        entries[new_key] = {
+            **entry,
+            "owner": owner,
+            "repo": new,
+            "pr_url": old_url.sub(f"/{owner}/{new}/", str(entry["pr_url"]), count=1),
+        }
     if not moved:
         return 0
     try:

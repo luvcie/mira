@@ -272,7 +272,7 @@ async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
         {
             "github:Acme/App#7": good,
             "github:acme/app#8": "garbage",
-            "github:acme/app2#7": newer,
+            "github:Acme/App2#7": newer,
             "github:acme/app#9": {"number": 9, "pr_url": "https://github.com/Acme/App/pull/9"},
         }
     )
@@ -282,6 +282,7 @@ async def test_rename_skips_bad_entries_and_keeps_a_newer_wait(
 
     saved = ci_wait_store.load()
     assert saved["github:acme/app#8"] == "garbage"
-    assert saved["github:acme/app2#7"] == newer
+    assert saved["github:Acme/App2#7"] == newer and "github:acme/app2#7" not in saved
     assert saved["github:acme/app2#9"]["pr_url"] == "https://github.com/acme/app2/pull/9"
+    assert saved["github:acme/app2#9"]["owner"] == "acme"
     assert "github:Acme/App#7" not in saved
