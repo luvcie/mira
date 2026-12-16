@@ -45,6 +45,8 @@ async def test_sync_prunes_stale_github_but_leaves_gitlab(db: AppDatabase) -> No
     with (
         patch("mira.platforms.github.auth.GitHubAppAuth", return_value=auth),
         patch("mira.platforms.github.webhook._count_files_for_repos", new=AsyncMock()),
+        # GitHub answers that acme/old is gone, not renamed.
+        patch("mira.fork.repo_rename.renamed_to", new=AsyncMock(return_value=None)),
     ):
         result = await sync_repos(_admin_req())
 

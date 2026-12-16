@@ -1262,28 +1262,51 @@ class AppDatabase:
                     (platform, owner, repo),
                 )
 
-    def rename_repo(self, owner: str, old: str, new: str, platform: str = "github") -> None:
+    def rename_repo(
+        self,
+        owner: str,
+        old: str,
+        new: str,
+        platform: str = "github",
+        setting_keys: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         """Move a renamed repo's registry row and PR/contribution history to its new name.
 
         One transaction: if rows already exist under the new name with the same
-        key, it raises and leaves everything under the old name.
+        key, it raises and leaves everything under the old name. ``setting_keys``
+        lists ``(old_key, new_key)`` settings that move along; a value already saved
+        under the new key wins.
         """
-        stmts: list[tuple[str, tuple[str, ...]]] = []
-        if self.get_repo(owner, new, platform) and self.get_repo(owner, old, platform):
-            # A sync already registered the new name as a fresh, unindexed repo. The
-            # old row carries the index status, so it replaces the fresh one.
+        row = "platform=? AND owner=? AND repo=?"
+        old_row, new_row = (platform, owner, old), (platform, owner, new)
+        # A sync may already have registered the new name as a fresh, unindexed repo.
+        # The old row carries the index status and settings, so it replaces the fresh
+        # one but takes its current installation and visibility. Each step checks the
+        # other row inside the transaction, so a second, competing move is a no-op.
+        stmts: list[tuple[str, tuple[str, ...]]] = [
+            (
+                f"UPDATE repos SET installation_id=(SELECT installation_id FROM repos WHERE {row}),"
+                f" private=(SELECT private FROM repos WHERE {row})"
+                f" WHERE {row} AND EXISTS (SELECT 1 FROM repos WHERE {row})",
+                (*new_row, *new_row, *old_row, *new_row),
+            ),
+            (
+                f"DELETE FROM repos WHERE {row} AND EXISTS (SELECT 1 FROM repos WHERE {row})",
+                (*new_row, *old_row),
+            ),
+            (f"UPDATE repos SET repo=? WHERE {row}", (new, *old_row)),
+        ]
+        for old_key, new_key in setting_keys:
+            if old_key == new_key:
+                continue
             stmts.append(
                 (
-                    "DELETE FROM repos WHERE platform=? AND owner=? AND repo=?",
-                    (platform, owner, new),
+                    "INSERT INTO settings (key, value) SELECT ?, value FROM settings"
+                    " WHERE key=? ON CONFLICT(key) DO NOTHING",
+                    (new_key, old_key),
                 )
             )
-        stmts.append(
-            (
-                "UPDATE repos SET repo=? WHERE platform=? AND owner=? AND repo=?",
-                (new, platform, owner, old),
-            )
-        )
+            stmts.append(("DELETE FROM settings WHERE key=?", (old_key,)))
         stmts.append(
             (
                 "UPDATE pr_review_progress SET repo=? WHERE platform=? AND owner=? AND repo=?",
@@ -1555,15 +1578,6 @@ class AppDatabase:
                     "INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
                     (key, value),
                 )
-
-    def delete_setting(self, key: str) -> None:
-        if self._backend == "sqlite":
-            assert self._sqlite_conn is not None
-            self._sqlite_conn.execute("DELETE FROM settings WHERE key=?", (key,))
-            self._sqlite_conn.commit()
-        else:
-            with self._pg_cursor() as cur:
-                cur.execute("DELETE FROM settings WHERE key=%s", (key,))
 
     @property
     def setup_complete(self) -> bool:

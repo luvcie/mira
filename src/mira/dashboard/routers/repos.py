@@ -80,7 +80,7 @@ async def sync_repos(request: Request) -> dict:
 
     import asyncio as _asyncio
 
-    from mira.fork.repo_rename import renamed_to
+    from mira.fork.repo_rename import LookupInconclusive, renamed_to
     from mira.platforms.github.auth import GitHubAppAuth
     from mira.platforms.github.webhook import _count_files_for_repos, move_renamed_repo
 
@@ -88,6 +88,7 @@ async def sync_repos(request: Request) -> dict:
 
     # Collect repos currently accessible via GitHub App
     actual_repos: set[tuple[str, str]] = set()
+    reached: set[int] = set()
     installations_reachable = False
     try:
         installations = await auth.list_installations()
@@ -104,6 +105,7 @@ async def sync_repos(request: Request) -> dict:
                 # cause us to treat the DB as fully empty and wipe it below.
                 logger.warning("Skipping installation %s in sync: %s", inst_id, exc)
                 continue
+            reached.add(inst_id)
             for r in repos_list:
                 full_name = str(r.get("full_name", ""))
                 if "/" in full_name:
@@ -133,20 +135,28 @@ async def sync_repos(request: Request) -> dict:
                 continue
             if (db_repo.owner, db_repo.repo) not in actual_repos:
                 # A rename whose webhook was missed: move the data, don't start over.
-                new_name = (
-                    await renamed_to(auth, db_repo.installation_id, db_repo.owner, db_repo.repo)
-                    if db_repo.installation_id
-                    else None
-                )
-                if (
-                    new_name
-                    and (db_repo.owner, new_name) in actual_repos
-                    and await _asyncio.to_thread(
-                        move_renamed_repo, db_repo.owner, db_repo.repo, new_name
-                    )
-                ):
-                    renamed += 1
-                    continue
+                # Only repos of an installation listed above can be asked about.
+                if db_repo.installation_id in reached:
+                    try:
+                        new_name = await renamed_to(
+                            auth, db_repo.installation_id, db_repo.owner, db_repo.repo
+                        )
+                    except LookupInconclusive as exc:
+                        logger.warning(
+                            "Keeping %s/%s until a later sync: rename check failed (%s)",
+                            db_repo.owner,
+                            db_repo.repo,
+                            exc,
+                        )
+                        continue
+                    if new_name and (db_repo.owner, new_name) in actual_repos:
+                        # A failed move left everything under the old name; keep it
+                        # registered so the next sync retries.
+                        if await _asyncio.to_thread(
+                            move_renamed_repo, db_repo.owner, db_repo.repo, new_name
+                        ):
+                            renamed += 1
+                        continue
                 _api._app_db.unregister_repo(db_repo.owner, db_repo.repo, platform=db_repo.platform)
                 removed += 1
 

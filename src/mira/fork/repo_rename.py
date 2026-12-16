@@ -6,16 +6,21 @@ repo sync can tell a rename apart from a removal and keep the repo's data.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import httpx
 
-logger = logging.getLogger(__name__)
+
+class LookupInconclusive(Exception):
+    """GitHub gave no clear answer; keep the repo and ask again on the next sync."""
 
 
 async def renamed_to(auth: Any, installation_id: int, owner: str, repo: str) -> str | None:
-    """Return the repo's new name if GitHub reports it renamed within the same owner."""
+    """Return the repo's new name if GitHub reports it renamed within the same owner.
+
+    ``None`` means GitHub answered and it is not a rename (gone, or moved to another
+    owner). Anything less certain raises ``LookupInconclusive``.
+    """
     try:
         token = await auth.get_installation_token(installation_id)
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
@@ -26,13 +31,19 @@ async def renamed_to(auth: Any, installation_id: int, owner: str, repo: str) -> 
                     "Accept": "application/vnd.github+json",
                 },
             )
-        if resp.status_code != 200:
-            return None
-        new_owner, _, new = str(resp.json().get("full_name", "")).partition("/")
     except Exception as exc:
-        logger.warning("Could not check whether %s/%s was renamed: %s", owner, repo, exc)
+        raise LookupInconclusive(str(exc)) from exc
+    if resp.status_code in (404, 410):
         return None
-    # A transfer to another owner is left to the normal remove/add path.
-    if new_owner.lower() != owner.lower() or not new or new == repo:
+    if resp.status_code != 200:
+        raise LookupInconclusive(f"HTTP {resp.status_code}")
+    try:
+        full_name = str(resp.json()["full_name"])
+    except Exception as exc:
+        raise LookupInconclusive("unreadable response") from exc
+    new_owner, _, new = full_name.partition("/")
+    # Owner spelling must match exactly: the registry keys on it, so an owner change,
+    # even in case only, goes through the normal remove/add path.
+    if new_owner != owner or not new or new == repo:
         return None
     return new

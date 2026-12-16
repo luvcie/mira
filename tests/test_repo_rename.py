@@ -204,11 +204,18 @@ def _sync_client(db: AppDatabase, monkeypatch: pytest.MonkeyPatch):  # type: ign
     return client
 
 
-@pytest.mark.parametrize(("github_name", "kept"), [("o/new", True), ("someone/new", False)])
-def test_sync_moves_a_repo_renamed_while_the_webhook_was_missed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_name: str, kept: bool
-) -> None:
+def _sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    response: object,
+    move: object = None,
+) -> tuple[AppDatabase, dict]:
+    """Run a sync where o/old (indexed) is gone and GitHub lists o/new instead."""
     from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    from mira.fork import repo_rename
 
     db = _sqlite_setup(tmp_path, monkeypatch)
     db.register_repo("o", "old", installation_id=7)
@@ -216,19 +223,94 @@ def test_sync_moves_a_repo_renamed_while_the_webhook_was_missed(
     client = _sync_client(db, monkeypatch)
     auth = AsyncMock()
     auth.list_installations.return_value = [{"id": 7}]
-    auth.list_installation_repos.return_value = [{"full_name": "o/new"}]
-    renamed_to = AsyncMock(return_value="new" if kept else None)
+    auth.list_installation_repos.return_value = [{"full_name": "o/new", "private": True}]
+    auth.get_installation_token.return_value = "token"
 
-    with (
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/repos/o/old"
+        if isinstance(response, Exception):
+            raise response
+        return response  # type: ignore[return-value]
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        repo_rename.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    patches = [
         patch("mira.platforms.github.auth.GitHubAppAuth", return_value=auth),
         patch("mira.platforms.github.webhook._count_files_for_repos", new=AsyncMock()),
-        patch("mira.fork.repo_rename.renamed_to", new=renamed_to),
-    ):
+    ]
+    if move is not None:
+        patches.append(patch("mira.platforms.github.webhook.move_renamed_repo", new=move))
+    for p in patches:
+        p.start()
+    try:
         body = client.post("/api/repos/sync").json()
+    finally:
+        for p in patches:
+            p.stop()
+    return db, body
 
-    renamed_to.assert_awaited_once_with(auth, 7, "o", "old")
+
+@pytest.mark.parametrize(("github_name", "kept"), [("o/new", True), ("someone/new", False)])
+def test_sync_moves_a_repo_renamed_while_the_webhook_was_missed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_name: str, kept: bool
+) -> None:
+    import httpx
+
+    db, body = _sync(tmp_path, monkeypatch, httpx.Response(200, json={"full_name": github_name}))
+
     assert body["renamed"] == int(kept)
     assert db.get_repo("o", "old") is None
     repo = db.get_repo("o", "new")
     assert repo is not None and repo.status == ("ready" if kept else "pending")
     assert (tmp_path / "o" / "new.db").exists() is kept
+    if kept:  # current installation and visibility come from the synced row
+        assert repo.installation_id == 7 and repo.private is True
+
+
+@pytest.mark.parametrize("failure", ["503", "timeout"])
+def test_sync_keeps_the_repo_when_github_gives_no_clear_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import httpx
+
+    response = httpx.Response(503) if failure == "503" else httpx.ReadTimeout("slow")
+    db, body = _sync(tmp_path, monkeypatch, response)
+
+    assert body["removed"] == 0 and body["renamed"] == 0
+    old = db.get_repo("o", "old")
+    assert old is not None and old.status == "ready"
+
+
+def test_sync_keeps_the_repo_when_a_confirmed_rename_fails_to_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    db, body = _sync(
+        tmp_path,
+        monkeypatch,
+        httpx.Response(200, json={"full_name": "o/new"}),
+        move=lambda *args: False,
+    )
+
+    assert body["removed"] == 0 and body["renamed"] == 0
+    assert db.get_repo("o", "old") is not None
+
+
+def test_rename_keeps_a_policy_already_saved_under_the_new_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _sqlite_setup(tmp_path, monkeypatch)
+    db.set_setting("p:old", "old-policy")
+    db.set_setting("p:new", "new-policy")
+
+    db.rename_repo("o", "old", "new", setting_keys=(("p:old", "p:new"),))
+    db.rename_repo("o", "old", "new", setting_keys=(("p:old", "p:new"),))  # competing move
+
+    assert db.get_setting("p:new") == "new-policy"
+    assert db.get_setting("p:old") is None
+    assert db.get_repo("o", "new") is not None
